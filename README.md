@@ -4,97 +4,38 @@ Proyecto de Implantación de Aplicaciones Web de Jaime Pico. NovaHarvest permite
 
 ## Arranque
 
-Se necesita Docker con Docker Compose, Git y OpenSSL. Ejecuta los comandos desde la terminal del equipo donde vas a arrancar el proyecto.
+Desde un clon limpio de NovaHarvest, ejecuta en la raíz y en este orden:
 
-### 1. Descargar el repositorio
-
-```bash
-git clone https://github.com/vjp-jaimePG/NovaHarvest.git novaharvest-iaplw
-cd novaharvest-iaplw
-```
-
-### 2. Preparar las variables de entorno
-
-```bash
+~~~bash
 cp .env.example .env
-```
+./scripts/generar-certificados.sh
+docker compose up -d --build --wait
+./scripts/instalar-wordpress.sh
+~~~
 
-Abre `.env`. Mantén `DB_NAME=novaharvest` y `DB_USER=novaharvest_app`. Rellena `DB_PASS` y `DB_ROOT_PASSWORD` con dos contraseñas distintas. La primera la usa la aplicación y la segunda se utiliza para administrar MariaDB.
+1. Copia las variables locales de ejemplo.
+2. Genera el certificado para los dos sitios y localhost.
+3. Construye PHP y arranca los servicios; MariaDB carga el SQL y prepara el diario si el volumen está vacío.
+4. Instala y configura el diario con WP-CLI. Se puede repetir sin duplicar el contenido.
 
-### 3. Generar el certificado HTTPS
+Para abrirlo en el navegador de Debian, añade a /etc/hosts:
 
-```bash
-mkdir -p nginx/certs
-openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-  -keyout nginx/certs/novaharvest.key \
-  -out nginx/certs/novaharvest.crt \
-  -subj "/CN=localhost"
-```
+~~~text
+127.0.0.1 novaharvest.test blog.novaharvest.test
+~~~
 
-El certificado es autofirmado. El navegador puede mostrar un aviso al abrir la web por primera vez.
+- Web: https://novaharvest.test/
+- Diario: https://blog.novaharvest.test/
+- Panel: https://blog.novaharvest.test/wp-admin/
+- Adminer (solo local): http://127.0.0.1:8081/
 
-### 4. Arrancar los contenedores
+Las pruebas con curl pueden usar --resolve y --cacert nginx/certs/novaharvest.crt sin editar /etc/hosts.
 
-```bash
-docker compose config -q
-docker compose up -d --build
-docker compose ps
-docker compose exec web nginx -t
-```
+Para consultar las entradas con WP-CLI: docker compose run --rm -T wpcli wp post list.
+Para parar sin perder datos: docker compose down.
+Solo para empezar de cero después de respaldar lo que necesites: docker compose --profile tools down -v elimina las bases de datos y los archivos del diario. Después, ejecuta los cuatro comandos desde un clon nuevo.
 
-Comprueba que aparecen los servicios `web`, `php`, `db` y `adminer`. MariaDB debe aparecer como `healthy`.
-
-### 5. Cargar las tablas y los datos
-
-Este paso se hace una vez por cada volumen nuevo de MariaDB.
-
-```bash
-docker compose cp db/novaharvest.sql db:/tmp/novaharvest.sql
-docker compose exec db mariadb --default-character-set=utf8mb4 -u root -p
-```
-
-Introduce la contraseña de `DB_ROOT_PASSWORD`. En el prompt de MariaDB, ejecuta:
-
-```sql
-SOURCE /tmp/novaharvest.sql;
-USE novaharvest;
-SHOW TABLES;
-EXIT;
-```
-
-Deben aparecer las tablas `avisos` y `excedentes`.
-
-### 6. Comprobar las páginas
-
-| Dirección | Qué se comprueba |
-|---|---|
-| <http://localhost:8080/> | Redirige a HTTPS en el puerto 8443. |
-| <https://localhost:8443/> | Portada de NovaHarvest. |
-| <https://localhost:8443/excedentes.php> | Muestra los cuatro productos con kilos disponibles. |
-| <https://localhost:8443/avisos.html> | Formulario de aviso. Al enviarlo, `avisos.php` confirma el registro. |
-| <https://localhost:8443/temporada.md> | Calendario servido como texto en UTF-8. |
-| <https://localhost:8443/estado.php> | Fecha, hora, identificador de PHP y versión de MariaDB. |
-| <http://localhost:8081/> | Adminer, accesible desde el propio equipo. |
-
-En Adminer selecciona el sistema MySQL, indica el servidor `db`, el usuario `novaharvest_app`, la contraseña de `DB_PASS` y la base de datos `novaharvest`. Puedes comprobar el envío del formulario en la tabla `avisos`.
-
-### Parar y volver a arrancar
-
-```bash
-docker compose down
-docker compose up -d
-```
-
-`docker compose down` elimina los contenedores y conserva los datos del volumen `dbdata`.
-
-Para empezar de cero y **borrar los datos de MariaDB**, ejecuta:
-
-```bash
-docker compose down -v
-docker compose up -d --build
-```
-
-Después, vuelve a cargar `db/novaharvest.sql` siguiendo el paso 5.
+La huerta ya está en marcha.
 
 ## Arquitectura
 
@@ -107,7 +48,7 @@ flowchart TD
     adminer -->|"MariaDB · 3306"| db
 ```
 
-El navegador que pide `http://localhost:8080/excedentes.php` recibe una redirección 301 a HTTPS. En la segunda petición, nginx envía el script a `php:9000`. PHP-FPM ejecuta el código y consulta los excedentes en `db:3306` mediante PDO. PHP genera la tabla HTML y nginx devuelve el resultado al navegador.
+El navegador que pide `http://novaharvest.test/excedentes.php` recibe una redirección 301 a HTTPS. En la segunda petición, nginx envía el script a `php:9000`. PHP-FPM ejecuta el código y consulta los excedentes en `db:3306` mediante PDO. PHP genera la tabla HTML y nginx devuelve el resultado al navegador.
 
 `web` y `php` montan `./web` en `/usr/share/nginx/html`. Así PHP-FPM encuentra el archivo en la ruta que le pasa nginx. `db` utiliza el volumen `dbdata` en `/var/lib/mysql` para conservar los datos.
 
@@ -116,13 +57,19 @@ El navegador que pide `http://localhost:8080/excedentes.php` recibe una redirecc
 | Archivo o carpeta | Servicio | Destino o uso | Función |
 |---|---|---|---|
 | `compose.yaml` | Docker Compose | Se lee en el equipo anfitrión | Define servicios, puertos, dependencias y volúmenes. |
-| `.env.example` | Docker Compose | Plantilla para crear `.env` en la raíz | Indica las variables que se deben completar para MariaDB y PHP. |
-| `nginx/default.conf` | `web` | `/etc/nginx/conf.d/default.conf` | Configura HTTP, HTTPS, los archivos estáticos y FastCGI. |
+| `.env.example` | Docker Compose | Plantilla para crear `.env` en la raíz | Contiene ejemplos funcionales para la web y el diario. No guardar claves reales aquí. |
 | `nginx/certs/` | `web` | `/etc/nginx/certs` | Contiene el certificado y la clave que se generan en cada equipo. |
 | `php/Dockerfile` | `php` | Contexto de construcción `./php` | Parte de `php:8.3-fpm-alpine` e instala `pdo_mysql` y `mysqli`. |
 | `php/www.conf` | `php` | `/usr/local/etc/php-fpm.d/www.conf` | Configura el puerto 9000 y los procesos de PHP-FPM. |
 | `php/php.ini` | `php` | `/usr/local/etc/php/conf.d/novaharvest.ini` | Configura la memoria, los errores y la zona horaria. |
-| `db/novaharvest.sql` | `db` | Se copia a `/tmp/novaharvest.sql` para importarlo | Crea las tablas, inserta los productos iniciales y asigna los permisos. |
+| nginx/conf.d/00-http.conf | web | /etc/nginx/conf.d/00-http.conf | Redirige HTTP a HTTPS. |
+| nginx/conf.d/novaharvest.conf | web | /etc/nginx/conf.d/novaharvest.conf | Sirve la web principal y envía PHP al servicio php. |
+| nginx/conf.d/blog.conf | web | /etc/nginx/conf.d/blog.conf | Sirve el diario y pasa PHP a wordpress. |
+| db/init/01-novaharvest.sql | db | /docker-entrypoint-initdb.d/01-novaharvest.sql | Crea las tablas, productos iniciales y permisos de la web. |
+| db/init/02-blog.sh | db | /docker-entrypoint-initdb.d/02-blog.sh | Crea la base y el usuario del diario. |
+| wordpress/uploads.ini | wordpress | /usr/local/etc/php/conf.d/uploads.ini | Configura los límites de subida y edición. |
+| scripts/generar-certificados.sh | Equipo anfitrión | nginx/certs/ | Crea el certificado local autofirmado. |
+| scripts/instalar-wordpress.sh | Equipo anfitrión y wpcli | /var/www/html | Instala y configura WordPress desde la terminal. |
 | `.gitignore` | Git | Se lee en el equipo anfitrión | Excluye `.env` y los certificados del repositorio. |
 
 ## Base de datos
@@ -146,3 +93,25 @@ EXIT;
 ```
 
 La salida debe incluir `USAGE` y `SELECT, INSERT` sobre `novaharvest.*`.
+
+## Configuración del diario
+
+| Ajuste | Valor | Dónde se configura |
+|---|---|---|
+| Conexión del diario | db, novaharvest_blog y blog_app | wp-config.php desde Compose |
+| Prefijo de tablas | nh_ | wp-config.php desde Compose |
+| Revisiones y papelera | 5 revisiones y 12 días | wp-config.php desde Compose |
+| Tamaño de archivo y petición | 25 MB por archivo y 30 MB por petición | uploads.ini |
+| Memoria, tiempo y variables | 256 MB, 120 s y 1700 | uploads.ini |
+| Tamaño máximo del cuerpo del diario | 30 MB | nginx/conf.d/blog.conf |
+| Cabecera del diario | X-Cosecha: jerte | nginx/conf.d/blog.conf |
+| Idioma y zona horaria | es_ES y Europe/Madrid | Base de datos vía WP-CLI |
+| Fecha y hora | j \d\e F \d\e Y y H:i | Base de datos vía WP-CLI |
+| Inicio de semana | Lunes | Base de datos vía WP-CLI |
+| Título y descripción | WP_TITLE; Excedentes del Valle del Jerte, sin desperdicio | Base de datos vía WP-CLI |
+| Enlaces permanentes | /%postname%/ | Base de datos vía WP-CLI y resolución en Nginx |
+| Indexación y registro | Desactivados | Base de datos vía WP-CLI |
+| Comentarios y pingbacks | Aprobación manual y avisos desactivados en ambos sentidos | Base de datos vía WP-CLI |
+| Entradas por página | 7 | Base de datos vía WP-CLI |
+| Tema | Twenty Twenty-Five; los demás se eliminan | WP-CLI |
+| Plugins de ejemplo | Akismet y Hello Dolly se eliminan | WP-CLI |

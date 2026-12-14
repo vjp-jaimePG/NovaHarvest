@@ -1,5 +1,16 @@
 name: novaharvest
 
+# FPM y WP-CLI usan el mismo wp-config.php y la misma base de datos.
+x-wordpress-env: &wordpress-env
+  WORDPRESS_DB_HOST: db
+  WORDPRESS_DB_NAME: ${WP_DB_NAME}
+  WORDPRESS_DB_USER: ${WP_DB_USER}
+  WORDPRESS_DB_PASSWORD: ${WP_DB_PASS}
+  WORDPRESS_TABLE_PREFIX: nh_
+  WORDPRESS_CONFIG_EXTRA: |
+    define('WP_POST_REVISIONS', 5);
+    define('EMPTY_TRASH_DAYS', 12);
+
 services:
   # Servidor web que recibe las peticiones del navegador.
   web:
@@ -61,18 +72,25 @@ services:
   # PHP-FPM del diario, accesible solo desde la red de Docker.
   wordpress:
     image: wordpress:6-php8.3-fpm-alpine
-    environment:
-      WORDPRESS_DB_HOST: db
-      WORDPRESS_DB_NAME: ${WP_DB_NAME}
-      WORDPRESS_DB_USER: ${WP_DB_USER}
-      WORDPRESS_DB_PASSWORD: ${WP_DB_PASS}
-      WORDPRESS_TABLE_PREFIX: nh_
+    environment: *wordpress-env
     # Espera a que estén los archivos del diario y haya arrancado PHP-FPM.
     healthcheck:
       test: ["CMD", "php", "-r", "exit(is_file('/var/www/html/wp-config.php') && @fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
       interval: 3s
       timeout: 2s
       retries: 20
+    volumes:
+      - wp_html:/var/www/html
+      - ./wordpress/uploads.ini:/usr/local/etc/php/conf.d/uploads.ini:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Herramienta bajo demanda: no arranca con el resto de servicios.
+  wpcli:
+    image: wordpress:cli-php8.3
+    profiles: [tools]
+    environment: *wordpress-env
     volumes:
       - wp_html:/var/www/html
     depends_on:
